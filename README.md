@@ -2,7 +2,7 @@
 
 > Production-ready [Model Context Protocol](https://modelcontextprotocol.io) server template in TypeScript — SOLID architecture, **dynamic tool registration**, dual transport (stdio + HTTP), and pluggable authentication.
 
-![CI](https://github.com/vitorkaez/mcp-template/actions/workflows/ci.yml/badge.svg)
+![CI](https://github.com/VitorKaeZ/mcp-server-template/actions/workflows/ci.yml/badge.svg)
 ![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178c6)
 ![License: MIT](https://img.shields.io/badge/License-MIT-green)
 
@@ -70,18 +70,7 @@ The bundled [get-current-weather.tool.ts](src/tools/get-current-weather.tool.ts)
 
 ## Configuration
 
-All config is validated at startup in [src/config/env.ts](src/config/env.ts). See [.env.example](.env.example).
-
-| Variable                | Default     | Description                                              |
-| ----------------------- | ----------- | -------------------------------------------------------- |
-| `TRANSPORT`             | `stdio`     | `stdio` or `http`                                        |
-| `LOG_LEVEL`             | `info`      | `fatal`…`trace` / `silent`                               |
-| `PORT`                  | `3000`      | HTTP port (http transport)                               |
-| `HOST`                  | `127.0.0.1` | Bind address (http transport)                            |
-| `REQUIRE_AUTH`          | `false`     | Require an API key for inbound HTTP requests             |
-| `MCP_API_KEY`           | —           | Expected inbound key (required when `REQUIRE_AUTH=true`) |
-| `EXTERNAL_API_BASE_URL` | —           | Base URL for an external API your tools call             |
-| `EXTERNAL_API_KEY`      | —           | Key injected into outbound requests                      |
+All config is validated at startup in [src/config/env.ts](src/config/env.ts). See [.env.example](.env.example) for every supported variable and its defaults.
 
 ## Authentication
 
