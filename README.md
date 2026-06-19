@@ -66,7 +66,7 @@ Need an external API? Use the injected client instead of `fetch`:
 const data = await httpClient.get(`/resources/${id}`);
 ```
 
-See [echo.tool.ts](src/tools/echo.tool.ts) and [example-api.tool.ts](src/tools/example-api.tool.ts) for working references.
+The bundled [get-current-weather.tool.ts](src/tools/get-current-weather.tool.ts) and [get-forecast.tool.ts](src/tools/get-forecast.tool.ts) are working references: they consult the free [Open-Meteo](https://open-meteo.com) API (no key needed) through the injected client and a dedicated [`WeatherService`](src/services/weather.ts).
 
 ## Configuration
 
@@ -119,6 +119,7 @@ src/
 ├── transports/         stdio + Streamable HTTP (with auth middleware)
 ├── auth/               AuthStrategy interface + API-key implementation
 ├── clients/            Shared HTTP client for outbound API calls
+├── services/           Domain logic (e.g. WeatherService) used by tools
 ├── tools/              👈 your tools — one file each, auto-registered
 └── utils/errors.ts     Typed errors
 ```

@@ -11,7 +11,7 @@ import type { ToolContext } from "./tool-context.js";
  * handler's `args` are inferred from it, so inputs are typed end to end.
  */
 export interface ToolDefinition<Schema extends ZodRawShape = ZodRawShape> {
-  /** Unique tool name exposed to the MCP client (e.g. "echo"). */
+  /** Unique tool name exposed to the MCP client (e.g. "get_current_weather"). */
   name: string;
   /** Human-friendly title shown in client UIs. */
   title?: string;

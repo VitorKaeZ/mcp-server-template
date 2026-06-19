@@ -8,8 +8,8 @@ describe("tool registry discovery", () => {
     const tools = await discoverTools(silentLogger);
     const names = tools.map((t) => t.name);
 
-    expect(names).toContain("echo");
-    expect(names).toContain("get_resource");
+    expect(names).toContain("get_current_weather");
+    expect(names).toContain("get_forecast");
     expect(tools.every(isToolDefinition)).toBe(true);
   });
 
