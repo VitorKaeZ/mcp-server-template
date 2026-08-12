@@ -18,4 +18,11 @@ describe("tool registry discovery", () => {
     const names = tools.map((t) => t.name);
     expect(new Set(names).size).toBe(names.length);
   });
+
+  it("returns tools in a deterministic order", async () => {
+    // 2026-07-28 asks servers to keep tools/list stable so clients can cache it
+    // and LLM prompt caches keep hitting. Directory order is filesystem-dependent.
+    const names = (await discoverTools(silentLogger)).map((t) => t.name);
+    expect(names).toEqual([...names].sort());
+  });
 });

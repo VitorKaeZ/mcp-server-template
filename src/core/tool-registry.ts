@@ -1,11 +1,11 @@
 import { readdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { McpServer, ServerContext } from "@modelcontextprotocol/server";
 import type { Logger } from "./logger.js";
 import type { ToolContext } from "./tool-context.js";
-import { isToolDefinition, type ToolDefinition } from "./tool.js";
-import { toErrorMessage } from "../utils/errors.js";
+import { isToolDefinition, type AnyToolDefinition } from "./tool.js";
+import { ToolError, toErrorMessage } from "../utils/errors.js";
 
 /** Matches `*.tool.ts` (dev) and `*.tool.js` (built), ignoring declarations. */
 const TOOL_FILE_PATTERN = /\.tool\.(js|ts)$/;
@@ -21,8 +21,11 @@ function toolsDirectory(): string {
  * This is what makes the template "drop a file and it works" (Open/Closed: add
  * behavior without editing the registry). Adding `src/tools/foo.tool.ts` is the
  * only step required to expose a new tool.
+ *
+ * Results are sorted by tool name: `tools/list` ordering must be deterministic so
+ * clients can cache it and LLM prompt caches keep hitting (2026-07-28).
  */
-export async function discoverTools(logger: Logger): Promise<ToolDefinition[]> {
+export async function discoverTools(logger: Logger): Promise<AnyToolDefinition[]> {
   const dir = toolsDirectory();
   let entries: string[];
 
@@ -33,8 +36,9 @@ export async function discoverTools(logger: Logger): Promise<ToolDefinition[]> {
     return [];
   }
 
-  const files = entries.filter((f) => TOOL_FILE_PATTERN.test(f) && !f.endsWith(".d.ts"));
-  const tools: ToolDefinition[] = [];
+  // Sort filenames too, so import side effects happen in a stable order.
+  const files = entries.filter((f) => TOOL_FILE_PATTERN.test(f) && !f.endsWith(".d.ts")).sort();
+  const tools: AnyToolDefinition[] = [];
 
   for (const file of files) {
     const href = pathToFileURL(join(dir, file)).href;
@@ -52,7 +56,7 @@ export async function discoverTools(logger: Logger): Promise<ToolDefinition[]> {
     }
   }
 
-  return tools;
+  return tools.sort((a, b) => a.name.localeCompare(b.name));
 }
 
 /**
@@ -76,17 +80,40 @@ export async function registerTools(
     }
     seen.add(tool.name);
 
-    server.registerTool(
-      tool.name,
-      {
-        description: tool.description,
-        ...(tool.title ? { title: tool.title } : {}),
-        ...(tool.inputSchema ? { inputSchema: tool.inputSchema } : {}),
-        ...(tool.annotations ? { annotations: tool.annotations } : {}),
-      },
-      // The SDK passes already-validated args; we forward them with the context.
-      ((args: Record<string, unknown>) => tool.handler(args as never, context)) as never,
-    );
+    const config = {
+      description: tool.description,
+      ...(tool.title ? { title: tool.title } : {}),
+      ...(tool.inputSchema ? { inputSchema: tool.inputSchema } : {}),
+      ...(tool.outputSchema ? { outputSchema: tool.outputSchema } : {}),
+      ...(tool.annotations ? { annotations: tool.annotations } : {}),
+      ...(tool.icons ? { icons: tool.icons } : {}),
+      ...(tool._meta ? { _meta: tool._meta } : {}),
+    };
+
+    const invoke = async (args: unknown, mcp: ServerContext) => {
+      try {
+        return await tool.handler(args as never, { ...context, mcp });
+      } catch (error) {
+        // A thrown ToolError is a *tool* failure, not a protocol failure: report it
+        // as an error result so hosts can show it to the model, rather than letting
+        // it become a JSON-RPC error that aborts the call.
+        if (error instanceof ToolError) {
+          logger.warn({ tool: tool.name, err: error.message, code: error.code }, "tool failed");
+          return {
+            isError: true,
+            content: [{ type: "text" as const, text: `${error.code}: ${error.message}` }],
+          };
+        }
+        throw error;
+      }
+    };
+
+    // Schema-less tools are invoked as `cb(ctx)`; schema'd tools as `cb(args, ctx)`.
+    const callback = tool.inputSchema
+      ? (args: unknown, mcp: ServerContext) => invoke(args, mcp)
+      : (mcp: ServerContext) => invoke({}, mcp);
+
+    server.registerTool(tool.name, config as never, callback as never);
 
     registered += 1;
     logger.debug({ tool: tool.name }, "tool registered");

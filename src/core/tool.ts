@@ -1,50 +1,88 @@
-import type { ZodRawShape, z } from "zod";
-import type { CallToolResult, ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
+import type {
+  CallToolResult,
+  Icon,
+  InputRequiredResult,
+  ServerContext,
+  StandardSchemaWithJSON,
+  ToolAnnotations,
+} from "@modelcontextprotocol/server";
 import type { ToolContext } from "./tool-context.js";
 
 /**
- * The single contract every tool must satisfy (Liskov: any tool is
- * interchangeable behind this type). A tool lives in one file under
- * `src/tools/*.tool.ts` and is discovered + registered automatically.
+ * What a tool handler may return.
  *
- * @typeParam Schema - the Zod raw shape describing the tool's input. The
- * handler's `args` are inferred from it, so inputs are typed end to end.
+ * `InputRequiredResult` is the 2026-07-28 multi-round-trip (MRTR) result: instead
+ * of the server pushing an `elicitation/create` request at the client, the handler
+ * returns `input_required` and the client retries the call carrying `inputResponses`.
  */
-export interface ToolDefinition<Schema extends ZodRawShape = ZodRawShape> {
-  /** Unique tool name exposed to the MCP client (e.g. "get_current_weather"). */
-  name: string;
-  /** Human-friendly title shown in client UIs. */
-  title?: string;
-  /** What the tool does — surfaced to the model, so be descriptive. */
-  description: string;
-  /** Input schema as a Zod raw shape. Omit for tools that take no arguments. */
-  inputSchema?: Schema;
-  /** Optional behavior hints (readOnly, destructive, idempotent, …). */
-  annotations?: ToolAnnotations;
-  /** The implementation. Receives validated args and the injected context. */
-  handler: ToolHandler<Schema>;
-}
-
-export type ToolHandler<Schema extends ZodRawShape> = (
-  args: z.infer<z.ZodObject<Schema>>,
-  context: ToolContext,
-) => Promise<CallToolResult> | CallToolResult;
+export type ToolResult = CallToolResult | InputRequiredResult;
 
 /**
- * Identity helper that exists purely for type inference and editor support:
- * authors call `defineTool({ ... })` and get full autocomplete on the handler
- * args derived from `inputSchema`. It performs no runtime work.
+ * Everything a handler gets: the injected application context plus the SDK's
+ * per-request context.
+ *
+ * `mcp` is what unlocks the protocol-level features — `mcp.mcpReq.signal`
+ * (cancellation), `.notify` (progress), `.envelope` (client identity/capabilities),
+ * `.inputResponses` / `.requestState` (MRTR), and `mcp.http?.authInfo` (OAuth identity).
  */
-export function defineTool<Schema extends ZodRawShape>(
-  definition: ToolDefinition<Schema>,
-): ToolDefinition<Schema> {
+export interface ToolInvocation extends ToolContext {
+  readonly mcp: ServerContext;
+}
+
+/** Resolves the handler's argument type from its schema; `{}` for schema-less tools. */
+type InferArgs<S> = S extends StandardSchemaWithJSON
+  ? StandardSchemaWithJSON.InferOutput<S>
+  : Record<string, never>;
+
+export type ToolHandler<S extends StandardSchemaWithJSON | undefined> = (
+  args: InferArgs<S>,
+  context: ToolInvocation,
+) => ToolResult | Promise<ToolResult>;
+
+/**
+ * A tool, described declaratively.
+ *
+ * Schemas are [Standard Schema](https://standardschema.dev) values, so `z.object({...})`
+ * is the default but ArkType or Valibot work identically.
+ */
+export interface ToolDefinition<S extends StandardSchemaWithJSON | undefined = undefined> {
+  name: string;
+  title?: string;
+  description: string;
+  /** Argument schema. Prefer `z.object({...})`; omit for zero-argument tools. */
+  inputSchema?: S;
+  /**
+   * Advertised result shape. Once set, every non-error result MUST carry
+   * `structuredContent` or the SDK rejects it with `-32602`.
+   */
+  outputSchema?: StandardSchemaWithJSON;
+  annotations?: ToolAnnotations;
+  icons?: Icon[];
+  /** Free-form tool metadata. MCP Apps uses `_meta.ui.resourceUri`. */
+  _meta?: Record<string, unknown>;
+  handler: ToolHandler<S>;
+}
+
+/** Erased element type, for the heterogeneous array the registry collects. */
+export type AnyToolDefinition = ToolDefinition<StandardSchemaWithJSON | undefined>;
+
+/**
+ * Identity helper that exists purely for type inference: it pins `S` from
+ * `inputSchema` so `handler`'s `args` are typed without any explicit annotation.
+ */
+export function defineTool<S extends StandardSchemaWithJSON | undefined = undefined>(
+  definition: ToolDefinition<S>,
+): ToolDefinition<S> {
   return definition;
 }
 
-/** Runtime type guard used by the registry to validate discovered modules. */
-export function isToolDefinition(value: unknown): value is ToolDefinition {
+/**
+ * Structural check used by the loader to reject modules that don't export a tool.
+ * Deliberately shallow: schema validity is the schema library's job.
+ */
+export function isToolDefinition(value: unknown): value is AnyToolDefinition {
   if (typeof value !== "object" || value === null) return false;
-  const candidate = value as Record<string, unknown>;
+  const candidate = value as Partial<AnyToolDefinition>;
   return (
     typeof candidate.name === "string" &&
     candidate.name.length > 0 &&
