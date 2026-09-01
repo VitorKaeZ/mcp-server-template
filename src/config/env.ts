@@ -1,5 +1,38 @@
 import { z } from "zod";
 
+/** How inbound requests to this server are authenticated. */
+export type AuthMode = "none" | "api-key" | "oauth";
+
+/**
+ * Parses a comma-separated env var into a trimmed list, or `undefined` when unset.
+ * Used for the host/origin allowlists and OAuth scopes.
+ */
+const csv = z
+  .string()
+  .optional()
+  .transform((v) =>
+    v
+      ? v
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean)
+      : undefined,
+  );
+
+/**
+ * Accepts a real boolean or the strings "true"/"false".
+ *
+ * zod v4 note: `.default()` short-circuits on `undefined` and takes a value of
+ * the *output* type, so the default never runs through the transform. `z.stringbool()`
+ * is the idiomatic v4 spelling but only accepts string input, which would break
+ * callers that pass an actual boolean (notably the test helpers).
+ */
+const boolish = (fallback: boolean) =>
+  z
+    .union([z.boolean(), z.enum(["true", "false"])])
+    .transform((v) => v === true || v === "true")
+    .default(fallback);
+
 /**
  * Single source of truth for runtime configuration.
  *
@@ -15,29 +48,78 @@ const envSchema = z.object({
   /** Logging verbosity. */
   LOG_LEVEL: z.enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"]).default("info"),
 
+  // --- Protocol -------------------------------------------------------------
+  /**
+   * How to treat pre-2026-07-28 clients. `stateless` serves them from the same
+   * server factory; `reject` refuses them so only modern clients are accepted.
+   */
+  LEGACY_MODE: z.enum(["stateless", "reject"]).default("stateless"),
+  /**
+   * Response shape for HTTP. `auto` upgrades to SSE when a handler emits before
+   * its result. WARNING: `json` drops every mid-call notification (progress).
+   */
+  RESPONSE_MODE: z.enum(["auto", "sse", "json"]).default("auto"),
+  /** Freshness hint (ms) advertised on cacheable list results. 0 disables caching. */
+  LIST_CACHE_TTL_MS: z.coerce.number().int().nonnegative().default(0),
+  /** Whether shared intermediaries may cache list results. */
+  LIST_CACHE_SCOPE: z.enum(["public", "private"]).default("private"),
+
   // --- HTTP transport -------------------------------------------------------
   /** Port for the HTTP transport. Ignored when `TRANSPORT=stdio`. */
   PORT: z.coerce.number().int().positive().default(3000),
   /** Host/interface to bind the HTTP server to. */
   HOST: z.string().default("127.0.0.1"),
+  /** Public URL of this server, e.g. https://mcp.example.com/mcp. Required for OAuth. */
+  MCP_PUBLIC_URL: z.url().optional(),
+  /** Extra hostnames accepted by the DNS-rebinding guard (comma-separated). */
+  ALLOWED_HOSTS: csv,
+  /** Extra origins accepted by the CORS/origin guard (comma-separated). */
+  ALLOWED_ORIGINS: csv,
 
   // --- Server auth (protect THIS server) ------------------------------------
-  /** When true, HTTP requests must present a valid API key. */
-  REQUIRE_AUTH: z
-    .union([z.boolean(), z.enum(["true", "false"])])
-    .transform((v) => v === true || v === "true")
-    .default(false),
-  /** Expected API key for inbound clients. Required when REQUIRE_AUTH=true. */
+  /**
+   * Authentication mode. When omitted it is derived from REQUIRE_AUTH so existing
+   * `.env` files keep working: REQUIRE_AUTH=true implies `api-key`.
+   */
+  AUTH_MODE: z.enum(["none", "api-key", "oauth"]).optional(),
+  /** Legacy switch. Prefer AUTH_MODE; kept for backward compatibility. */
+  REQUIRE_AUTH: boolish(false),
+  /** Expected API key for inbound clients. Required when AUTH_MODE=api-key. */
   MCP_API_KEY: z.string().min(1).optional(),
+
+  // --- OAuth 2.0 resource server (AUTH_MODE=oauth) --------------------------
+  /** Authorization Server issuer URL. */
+  OAUTH_ISSUER_URL: z.url().optional(),
+  /** RFC 7662 token introspection endpoint. */
+  OAUTH_INTROSPECTION_URL: z.url().optional(),
+  /** Client credentials this resource server uses to call introspection. */
+  OAUTH_CLIENT_ID: z.string().min(1).optional(),
+  OAUTH_CLIENT_SECRET: z.string().min(1).optional(),
+  /** Scopes a token must carry to reach the MCP endpoint (comma-separated). */
+  OAUTH_REQUIRED_SCOPES: csv,
+  /** Human-readable resource name advertised in protected-resource metadata. */
+  OAUTH_RESOURCE_NAME: z.string().min(1).optional(),
+
+  // --- Extensions -----------------------------------------------------------
+  /** Signing key for MRTR request state. Must be at least 32 characters. */
+  REQUEST_STATE_SECRET: z.string().min(32).optional(),
+  /** Whether to advertise and serve the MCP Apps (UI) extension. */
+  MCP_APPS_ENABLED: boolish(true),
 
   // --- Outbound API (consume an external API from your tools) ---------------
   /** Base URL for the external API your tools may call. */
-  EXTERNAL_API_BASE_URL: z.string().url().optional(),
+  EXTERNAL_API_BASE_URL: z.url().optional(),
   /** API key injected into outbound requests by the shared HTTP client. */
   EXTERNAL_API_KEY: z.string().min(1).optional(),
 });
 
-export type Env = z.infer<typeof envSchema>;
+type RawEnv = z.infer<typeof envSchema>;
+
+/** Validated configuration, with `AUTH_MODE` always resolved to a concrete mode. */
+export type Env = Omit<RawEnv, "AUTH_MODE"> & { readonly AUTH_MODE: AuthMode };
+
+/** Hosts for which an unauthenticated HTTP server is not a deployment mistake. */
+const LOCAL_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
 
 /**
  * Parse and validate the environment. Throws a readable error and exits the
@@ -53,14 +135,46 @@ export function loadEnv(source: NodeJS.ProcessEnv = process.env): Env {
     throw new Error(`Invalid environment configuration:\n${issues}`);
   }
 
-  const env = parsed.data;
+  const raw = parsed.data;
+  // Derive the effective mode so downstream code never re-implements this rule.
+  const authMode: AuthMode = raw.AUTH_MODE ?? (raw.REQUIRE_AUTH ? "api-key" : "none");
+  const env: Env = { ...raw, AUTH_MODE: authMode };
 
-  // Cross-field invariant that a flat schema can't express on its own.
-  if (env.REQUIRE_AUTH && !env.MCP_API_KEY) {
+  // Cross-field invariants that a flat schema can't express on its own.
+  if (authMode === "api-key" && !env.MCP_API_KEY) {
     throw new Error(
       "REQUIRE_AUTH=true but MCP_API_KEY is not set. Provide MCP_API_KEY or disable auth.",
     );
   }
 
+  if (authMode === "oauth") {
+    const missing = (
+      [
+        ["OAUTH_ISSUER_URL", env.OAUTH_ISSUER_URL],
+        ["OAUTH_INTROSPECTION_URL", env.OAUTH_INTROSPECTION_URL],
+        ["MCP_PUBLIC_URL", env.MCP_PUBLIC_URL],
+      ] as const
+    )
+      .filter(([, value]) => !value)
+      .map(([name]) => name);
+
+    if (missing.length > 0) {
+      throw new Error(`AUTH_MODE=oauth requires ${missing.join(", ")} to be set.`);
+    }
+  }
+
   return env;
+}
+
+/**
+ * Warn about configurations that are legal but dangerous. Separate from
+ * {@link loadEnv} because it needs a logger, which is built from the env itself.
+ */
+export function warnAboutRiskyConfig(env: Env, warn: (message: string) => void): void {
+  if (env.TRANSPORT === "http" && env.AUTH_MODE === "none" && !LOCAL_HOSTS.has(env.HOST)) {
+    warn(
+      `HTTP transport is bound to ${env.HOST} with AUTH_MODE=none: this server is reachable ` +
+        `without authentication. Set AUTH_MODE=api-key or AUTH_MODE=oauth.`,
+    );
+  }
 }

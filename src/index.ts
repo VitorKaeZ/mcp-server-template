@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { loadEnv } from "./config/env.js";
+import { loadEnv, warnAboutRiskyConfig } from "./config/env.js";
 import { createLogger } from "./core/logger.js";
 import { startStdio } from "./transports/stdio.js";
 import { startHttp } from "./transports/http.js";
@@ -13,7 +13,8 @@ async function main(): Promise<void> {
   const config = loadEnv();
   const logger = createLogger(config);
 
-  logger.info({ transport: config.TRANSPORT }, "starting mcp-template");
+  logger.info({ transport: config.TRANSPORT, auth: config.AUTH_MODE }, "starting mcp-template");
+  warnAboutRiskyConfig(config, (message) => logger.warn(message));
 
   if (config.TRANSPORT === "http") {
     await startHttp(config, logger);

@@ -25,4 +25,9 @@ export default [
       "no-console": "warn",
     },
   },
+  {
+    // Developer CLIs: printing to stdout is the whole point.
+    files: ["scripts/**/*.ts"],
+    rules: { "no-console": "off" },
+  },
 ];
