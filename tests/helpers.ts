@@ -50,3 +50,52 @@ export function fakeContext(overrides: Partial<ToolContext> = {}): ToolContext {
     ...overrides,
   };
 }
+
+/** Protocol revision the raw-wire tests speak. */
+export const MODERN_PROTOCOL_VERSION = "2026-07-28";
+
+export interface ModernRequestOptions {
+  /** Value mirrored into `Mcp-Name` (tool name, prompt name, resource URI or task id). */
+  name?: string;
+  capabilities?: Record<string, unknown>;
+  headers?: Record<string, string>;
+  id?: number;
+}
+
+/**
+ * A raw 2026-07-28 JSON-RPC request with every header the wire requires
+ * (`MCP-Protocol-Version`, `Mcp-Method`, `Mcp-Name`) and the per-request `_meta`
+ * envelope, so tests exercise the real header/body validation ladder.
+ */
+export function modernRequest(
+  method: string,
+  params: Record<string, unknown> = {},
+  options: ModernRequestOptions = {},
+): Request {
+  const headers: Record<string, string> = {
+    "content-type": "application/json",
+    accept: "application/json, text/event-stream",
+    "mcp-protocol-version": MODERN_PROTOCOL_VERSION,
+    "mcp-method": method,
+    ...(options.name ? { "mcp-name": options.name } : {}),
+    ...options.headers,
+  };
+
+  return new Request("http://test.local/mcp", {
+    method: "POST",
+    headers,
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: options.id ?? 1,
+      method,
+      params: {
+        ...params,
+        _meta: {
+          "io.modelcontextprotocol/protocolVersion": MODERN_PROTOCOL_VERSION,
+          "io.modelcontextprotocol/clientCapabilities": options.capabilities ?? {},
+          "io.modelcontextprotocol/clientInfo": { name: "raw", version: "0" },
+        },
+      },
+    }),
+  });
+}
