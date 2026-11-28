@@ -112,6 +112,18 @@ const envSchema = z.object({
   REQUEST_STATE_SECRET: z.string().min(32).optional(),
   /** Whether to advertise and serve the MCP Apps (UI) extension. */
   MCP_APPS_ENABLED: boolish(true),
+  /**
+   * Whether to advertise the Tasks extension (SEP-2663). Off by default: tasks
+   * live in process memory here, so enable it for one replica or plug in a
+   * shared TaskStore first.
+   */
+  TASKS_ENABLED: boolish(false),
+  /** How long a task lives, from creation. Work still running then is aborted. */
+  TASK_TTL_MS: z.coerce.number().int().min(1_000).default(600_000),
+  /** Polling cadence suggested to clients for `tasks/get`. */
+  TASK_POLL_INTERVAL_MS: z.coerce.number().int().min(100).default(2_000),
+  /** Ceiling on concurrently running tasks. */
+  TASK_MAX_ACTIVE: z.coerce.number().int().positive().default(100),
 
   // --- Outbound API (consume an external API from your tools) ---------------
   /** Base URL for the external API your tools may call. */

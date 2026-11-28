@@ -7,6 +7,7 @@ import type {
   ToolAnnotations,
 } from "@modelcontextprotocol/server";
 import type { ToolContext } from "./tool-context.js";
+import type { TaskCreatedResult } from "../tasks/task-runner.js";
 
 /**
  * What a tool handler may return.
@@ -14,8 +15,10 @@ import type { ToolContext } from "./tool-context.js";
  * `InputRequiredResult` is the 2026-07-28 multi-round-trip (MRTR) result: instead
  * of the server pushing an `elicitation/create` request at the client, the handler
  * returns `input_required` and the client retries the call carrying `inputResponses`.
+ * `TaskCreatedResult` hands back a background task (Tasks extension); produce it
+ * through `runAsTask`, never by hand.
  */
-export type ToolResult = CallToolResult | InputRequiredResult;
+export type ToolResult = CallToolResult | InputRequiredResult | TaskCreatedResult;
 
 /**
  * Everything a handler gets: the injected application context plus the SDK's

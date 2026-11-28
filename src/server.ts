@@ -4,6 +4,7 @@ import type { ToolContext } from "./core/tool-context.js";
 import { registerTools } from "./core/tool-registry.js";
 import { registerAppResources, UI_EXTENSION_ID } from "./apps/register.js";
 import { getRequestStateCodec } from "./core/request-state.js";
+import { registerTaskHandlers, TASKS_EXTENSION_ID } from "./tasks/register-tasks.js";
 
 /** Server identity advertised to clients. Bump on releases. */
 export const SERVER_INFO = {
@@ -27,12 +28,17 @@ export const SERVER_INFO = {
 export async function createServer(context: ToolContext, logger: Logger): Promise<McpServer> {
   const { config } = context;
 
+  // Extension settings are JSON objects; none of ours defines any yet.
+  const extensions: Record<string, Record<string, never>> = {
+    ...(config.MCP_APPS_ENABLED ? { [UI_EXTENSION_ID]: {} } : {}),
+    ...(config.TASKS_ENABLED ? { [TASKS_EXTENSION_ID]: {} } : {}),
+  };
+
   const server = new McpServer(SERVER_INFO, {
     capabilities: {
       tools: {},
-      ...(config.MCP_APPS_ENABLED
-        ? { resources: {}, extensions: { [UI_EXTENSION_ID]: {} } }
-        : { resources: {} }),
+      resources: {},
+      ...(Object.keys(extensions).length > 0 ? { extensions } : {}),
     },
     // Freshness hints on cacheable results (2026-07-28). The SDK emits ttlMs and
     // cacheScope on every 2026 list response; these are the values it emits.
@@ -49,6 +55,10 @@ export async function createServer(context: ToolContext, logger: Logger): Promis
 
   if (config.MCP_APPS_ENABLED) {
     registerAppResources(server, logger);
+  }
+
+  if (config.TASKS_ENABLED) {
+    registerTaskHandlers(server, context.taskRunner);
   }
 
   return server;
