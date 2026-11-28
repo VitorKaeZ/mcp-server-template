@@ -1,6 +1,6 @@
 {
   "name": "mcp-template",
-  "version": "0.1.0",
+  "version": "0.3.0",
   "description": "Production-ready, SOLID-oriented MCP server template with dynamic tool registration, dual transport (stdio + HTTP) and pluggable auth.",
   "type": "module",
   "main": "dist/index.js",

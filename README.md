@@ -12,7 +12,8 @@ Clone it, drop a file in `src/tools/`, and you have a new tool. No registry to e
 
 ## Highlights
 
-- 🆕 **MCP 2026-07-28** — stateless core, `server/discover`, cache hints, and multi-round-trip tools, on the v2 TypeScript SDK. Pre-2026 clients keep working on the same endpoint.
+- 🆕 **MCP 2026-07-28** — stateless core, `server/discover`, cache hints, and multi-round-trip tools, on the v2.4 TypeScript SDK. Pre-2026 clients keep working on the same endpoint.
+- ⏳ **Tasks (optional)** — long-running tools hand back a task to poll, with cooperative cancellation, on clients that support the Tasks extension.
 - 🔌 **Drop-in tools** — create `src/tools/<name>.tool.ts` and it's auto-discovered and registered at startup.
 - 🧱 **SOLID by design** — clear seams between config, transport, registry, auth, and tools; dependencies injected, never reached for globally.
 - 🚦 **Two transports** — `stdio` for local clients (Claude Desktop, Claude Code) and Streamable **HTTP** for remote deployments, from the same code.
@@ -98,7 +99,22 @@ This server speaks **MCP 2026-07-28**, which is a breaking redesign rather than 
 Two consequences worth remembering:
 
 - `ping` no longer exists — use the `/health` HTTP route for liveness checks.
-- Roots, Sampling and Logging are deprecated (SEP-2577). This server logs to stderr, which is the recommended replacement.
+- Every 2026 request must carry the `MCP-Protocol-Version` header alongside `Mcp-Method`/`Mcp-Name`; SDK clients send them, hand-rolled clients must too (a missing header is a `400`/`-32020`).
+
+### Deprecated and not supported
+
+The template deliberately implements none of these. Tests in [`tests/protocol-surface.test.ts`](tests/protocol-surface.test.ts) keep it that way.
+
+| Feature                                | Status                                    | Use instead                                                                               |
+| -------------------------------------- | ----------------------------------------- | ----------------------------------------------------------------------------------------- |
+| Sampling (`sampling/createMessage`)    | Deprecated (SEP-2577)                     | Call your LLM provider directly from the tool                                             |
+| Roots (`roots/list`)                   | Deprecated (SEP-2577)                     | Pass paths or scopes as tool parameters                                                   |
+| Logging (`logging/setLevel`, messages) | Deprecated (SEP-2577); `setLevel` removed | Log to stderr (pino here) or OpenTelemetry                                                |
+| HTTP+SSE transport (`GET /sse`)        | Deprecated                                | Streamable HTTP; a standalone `GET /mcp` answers `405`                                    |
+| Dynamic Client Registration (DCR)      | Deprecated in favour of CIMD (PR #2858)   | Client ID Metadata Documents or pre-registration, configured on your authorization server |
+| Server-initiated `elicitation/create`  | Removed in 2026-07-28                     | Return `input_required` (MRTR), see below                                                 |
+
+Client registration is the authorization server's job, not this server's: the template is only an OAuth **resource server**, so supporting CIMD means choosing an IdP that accepts it.
 
 ## Inspecting the server
 
@@ -149,7 +165,7 @@ Two more things worth knowing:
 
 `api-key` is a constant-time comparison against `MCP_API_KEY`. Setting the older `REQUIRE_AUTH=true` still selects it, so existing `.env` files keep working.
 
-`oauth` turns the server into a proper OAuth 2.0 **resource server**. It publishes RFC 9728 protected-resource metadata at `/.well-known/oauth-protected-resource`, so clients can discover the authorization server, and answers unauthenticated requests with a `401` carrying the correct `WWW-Authenticate` challenge. Tokens are checked for expiry and for audience (RFC 8707) — a token minted for another resource is refused rather than silently accepted. Verified identity reaches handlers as `ctx.mcp.http?.authInfo`.
+`oauth` turns the server into a proper OAuth 2.0 **resource server**. It publishes RFC 9728 protected-resource metadata at `/.well-known/oauth-protected-resource`, so clients can discover the authorization server, and answers unauthenticated requests with a `401` carrying the correct `WWW-Authenticate` challenge. Tokens are checked for expiry and for audience (RFC 8707): a token minted for another resource is refused, and so is a token whose introspection response has **no** audience, since it cannot prove it was issued for this server. Set `OAUTH_ALLOW_MISSING_AUDIENCE=true` only for an IdP that never emits `aud` (the server warns at startup). All OAuth URLs (`MCP_PUBLIC_URL`, `OAUTH_ISSUER_URL`, `OAUTH_INTROSPECTION_URL`) must be https; plain http is accepted on loopback only, for local development. Verified identity reaches handlers as `ctx.mcp.http?.authInfo`.
 
 Both modes sit behind the same [`AuthStrategy`](src/auth/auth-strategy.ts) interface, so a different scheme (mTLS, HMAC, local JWT verification) is a new file, not a transport change.
 
@@ -195,11 +211,36 @@ Two rules that are easy to get wrong:
 
 Clients must declare the `elicitation` capability. One that doesn't gets a clean `-32021` refusal naming what was missing, rather than an opaque failure.
 
-## What's not here: the Tasks extension
+## Long-running tools: the Tasks extension
 
-`io.modelcontextprotocol/tasks` is **not** implemented, because it cannot currently be served on a 2026-07-28 connection. The SDK's dispatch checks a per-era method registry before handler lookup, and the 2026 registry contains exactly ten methods — `tasks/get` and `tasks/cancel` are not among them, so they answer `-32601` even with a handler registered. There is also no `@modelcontextprotocol/ext-tasks` package on npm.
+`io.modelcontextprotocol/tasks` (SEP-2663) lets a tool answer with a **task** instead of a result: the client polls `tasks/get` until the task is `completed`, `failed` or `cancelled`, and the final `CallToolResult` arrives inline in that response. It is **off by default**; set `TASKS_ENABLED=true` to advertise it.
 
-For long-running work today, use `notifications/progress` with `ctx.mcp.mcpReq.signal` for cancellation, and MRTR for human-in-the-loop pauses. See [SEP-2663](https://github.com/modelcontextprotocol/modelcontextprotocol/pull/2663) for the extension's design.
+[compare-weather.tool.ts](src/tools/compare-weather.tool.ts) is a complete example. Wrap the work in `runAsTask` and write it once:
+
+```ts
+handler: async ({ cities }, invocation) =>
+  runAsTask(invocation, async (signal) => {
+    for (const city of cities) {
+      if (signal.aborted) throw new ToolError("Cancelled.", "CANCELLED");
+      // ... slow work
+    }
+    return { content: [{ type: "text", text: summary }] };
+  }),
+```
+
+`runAsTask` returns a task only when the extension is enabled **and** the client declared it on that request (the extension forbids handing a task to a client that did not opt in). Everyone else, pre-2026 clients included, gets the result inline from the same code.
+
+What the template enforces:
+
+- **Unguessable, caller-scoped ids.** Task ids are random UUIDs and are scoped to the caller's OAuth identity (`clientId` + `sub`). Another caller's task answers exactly like an unknown one (`-32602`). Without OAuth every caller shares one principal, so treat task ids as secrets.
+- **Limits.** Each task lives `TASK_TTL_MS` from creation; work still running then is aborted and the task fails. At most `TASK_MAX_ACTIVE` tasks run at once; beyond that the tool returns a `TASK_CAPACITY` error.
+- **Cooperative cancellation.** `tasks/cancel` aborts the work's `AbortSignal` and discards a late result.
+- **No leaks.** A thrown `ToolError` becomes a completed task with an error result; anything else fails the task with a generic message and is logged server-side only.
+
+Two limits worth knowing:
+
+- Task state sits behind the [`TaskStore`](src/tasks/task-store.ts) port with an in-memory default, so tasks die with the process and are not shared across replicas. Implement the port over Redis or a database before enabling tasks on more than one replica.
+- A task-capable tool must not declare an `outputSchema`: SDK 2.4 validates the _immediate_ `tools/call` result against it, and a task carries no `structuredContent` yet. Returning `structuredContent` without a schema still works.
 
 ## Using with Claude Desktop
 
@@ -229,10 +270,12 @@ src/
 │   ├── tool-context.ts   Dependency-injection container for handlers
 │   ├── mcp-meta.ts     Typed access to the 2026 _meta request envelope
 │   ├── request-state.ts  Signed state for multi-round-trip calls
+│   ├── principal.ts    Caller identity used to scope per-caller state
 │   └── logger.ts       Structured logging (to stderr, stdio-safe)
 ├── transports/         stdio (serveStdio) + Streamable HTTP (createMcpHandler)
 ├── auth/               AuthStrategy + API-key, OAuth bearer, token introspection
 ├── apps/               MCP Apps: UI resource and its wire constants
+├── tasks/              Tasks extension: store port, runner, handlers, runAsTask
 ├── clients/            Shared HTTP client for outbound API calls
 ├── services/           Domain logic (e.g. WeatherService) used by tools
 ├── tools/              👈 your tools — one file each, auto-registered

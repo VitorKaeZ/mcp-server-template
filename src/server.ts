@@ -9,7 +9,7 @@ import { registerTaskHandlers, TASKS_EXTENSION_ID } from "./tasks/register-tasks
 /** Server identity advertised to clients. Bump on releases. */
 export const SERVER_INFO = {
   name: "mcp-template",
-  version: "0.2.0",
+  version: "0.3.0",
 } as const;
 
 /**
