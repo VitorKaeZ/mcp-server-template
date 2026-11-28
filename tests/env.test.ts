@@ -56,6 +56,41 @@ describe("loadEnv", () => {
     expect(env.OAUTH_REQUIRED_SCOPES).toEqual(["mcp.read", "mcp.write"]);
   });
 
+  it("rejects plain-http OAuth URLs outside loopback", () => {
+    expect(() =>
+      loadEnv({
+        AUTH_MODE: "oauth",
+        OAUTH_ISSUER_URL: "http://issuer.example.com",
+        OAUTH_INTROSPECTION_URL: "https://issuer.example.com/introspect",
+        MCP_PUBLIC_URL: "https://mcp.example.com/mcp",
+      }),
+    ).toThrow(/OAUTH_ISSUER_URL must use https/);
+
+    expect(() =>
+      loadEnv({
+        AUTH_MODE: "oauth",
+        OAUTH_ISSUER_URL: "https://issuer.example.com",
+        OAUTH_INTROSPECTION_URL: "https://issuer.example.com/introspect",
+        MCP_PUBLIC_URL: "http://mcp.example.com/mcp",
+      }),
+    ).toThrow(/MCP_PUBLIC_URL must use https/);
+  });
+
+  it("allows plain-http OAuth URLs on loopback for local development", () => {
+    const env = loadEnv({
+      AUTH_MODE: "oauth",
+      OAUTH_ISSUER_URL: "http://localhost:8080/realms/dev",
+      OAUTH_INTROSPECTION_URL: "http://127.0.0.1:8080/introspect",
+      MCP_PUBLIC_URL: "http://[::1]:3000/mcp",
+    });
+
+    expect(env.AUTH_MODE).toBe("oauth");
+  });
+
+  it("keeps the missing-audience escape hatch off by default", () => {
+    expect(loadEnv({}).OAUTH_ALLOW_MISSING_AUDIENCE).toBe(false);
+  });
+
   it("rejects malformed URLs", () => {
     expect(() => loadEnv({ EXTERNAL_API_BASE_URL: "not-a-url" })).toThrow(/Invalid environment/);
   });
@@ -74,6 +109,17 @@ describe("warnAboutRiskyConfig", () => {
 
     expect(warnings).toHaveLength(1);
     expect(warnings[0]).toMatch(/without authentication/);
+  });
+
+  it("warns when tokens without an audience are accepted", () => {
+    const warnings: string[] = [];
+    warnAboutRiskyConfig(
+      fakeEnv({ TRANSPORT: "http", AUTH_MODE: "oauth", OAUTH_ALLOW_MISSING_AUDIENCE: true }),
+      (m) => warnings.push(m),
+    );
+
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toMatch(/audience/);
   });
 
   it("stays quiet for a localhost bind", () => {

@@ -36,6 +36,7 @@ export class IntrospectionTokenVerifier implements OAuthTokenVerifier {
   private readonly clientId: string | undefined;
   private readonly clientSecret: string | undefined;
   private readonly expectedResource: URL;
+  private readonly allowMissingAudience: boolean;
   private readonly logger: Logger;
   private readonly timeoutMs: number;
 
@@ -45,6 +46,7 @@ export class IntrospectionTokenVerifier implements OAuthTokenVerifier {
     this.expectedResource = new URL(config.MCP_PUBLIC_URL!);
     this.clientId = config.OAUTH_CLIENT_ID;
     this.clientSecret = config.OAUTH_CLIENT_SECRET;
+    this.allowMissingAudience = config.OAUTH_ALLOW_MISSING_AUDIENCE;
     this.logger = logger.child({ component: "token-verifier" });
     this.timeoutMs = timeoutMs;
   }
@@ -86,10 +88,18 @@ export class IntrospectionTokenVerifier implements OAuthTokenVerifier {
 
   /**
    * RFC 8707: a token minted for a different resource must not be accepted here.
-   * Skipping this is how a resource server becomes a confused deputy.
+   * Skipping this is how a resource server becomes a confused deputy. A token with
+   * no audience is refused too, unless OAUTH_ALLOW_MISSING_AUDIENCE says otherwise.
    */
   private assertAudience(data: IntrospectionResponse): void {
-    if (data.aud === undefined) return;
+    if (data.aud === undefined) {
+      if (this.allowMissingAudience) return;
+      this.logger.warn("token has no audience");
+      throw new OAuthError(
+        OAuthErrorCode.InvalidToken,
+        "Token has no audience, so it cannot be shown to be issued for this resource",
+      );
+    }
 
     const audiences = Array.isArray(data.aud) ? data.aud : [data.aud];
     const expected = this.expectedResource.href.replace(/#.*$/, "");

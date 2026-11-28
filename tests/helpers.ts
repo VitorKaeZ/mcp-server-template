@@ -33,6 +33,7 @@ export function fakeEnv(overrides: Partial<Env> = {}): Env {
     OAUTH_CLIENT_SECRET: undefined,
     OAUTH_REQUIRED_SCOPES: undefined,
     OAUTH_RESOURCE_NAME: undefined,
+    OAUTH_ALLOW_MISSING_AUDIENCE: false,
     REQUEST_STATE_SECRET: "test-secret-that-is-at-least-32-chars-long",
     MCP_APPS_ENABLED: true,
     EXTERNAL_API_BASE_URL: undefined,

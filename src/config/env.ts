@@ -99,6 +99,13 @@ const envSchema = z.object({
   OAUTH_REQUIRED_SCOPES: csv,
   /** Human-readable resource name advertised in protected-resource metadata. */
   OAUTH_RESOURCE_NAME: z.string().min(1).optional(),
+  /**
+   * Accept tokens whose introspection response carries no `aud`. Off by default:
+   * MCP servers MUST only accept tokens issued for them (RFC 8707), and a token
+   * with no audience cannot prove that. Enable only for an IdP that never emits
+   * `aud` on introspection, and prefer fixing the IdP.
+   */
+  OAUTH_ALLOW_MISSING_AUDIENCE: boolish(false),
 
   // --- Extensions -----------------------------------------------------------
   /** Signing key for MRTR request state. Must be at least 32 characters. */
@@ -120,6 +127,13 @@ export type Env = Omit<RawEnv, "AUTH_MODE"> & { readonly AUTH_MODE: AuthMode };
 
 /** Hosts for which an unauthenticated HTTP server is not a deployment mistake. */
 const LOCAL_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
+
+/** true for https URLs, and for http URLs that point at the local machine. */
+function isSecureOrLoopback(value: string): boolean {
+  const url = new URL(value);
+  if (url.protocol === "https:") return true;
+  return url.protocol === "http:" && LOCAL_HOSTS.has(url.hostname);
+}
 
 /**
  * Parse and validate the environment. Throws a readable error and exits the
@@ -161,6 +175,18 @@ export function loadEnv(source: NodeJS.ProcessEnv = process.env): Env {
     if (missing.length > 0) {
       throw new Error(`AUTH_MODE=oauth requires ${missing.join(", ")} to be set.`);
     }
+
+    // OAuth 2.1: every authorization-related URL must be https, except loopback
+    // for local development. A plain-http introspection call would leak tokens.
+    for (const [name, value] of [
+      ["OAUTH_ISSUER_URL", env.OAUTH_ISSUER_URL],
+      ["OAUTH_INTROSPECTION_URL", env.OAUTH_INTROSPECTION_URL],
+      ["MCP_PUBLIC_URL", env.MCP_PUBLIC_URL],
+    ] as const) {
+      if (value && !isSecureOrLoopback(value)) {
+        throw new Error(`${name} must use https (plain http is only allowed on loopback).`);
+      }
+    }
   }
 
   return env;
@@ -175,6 +201,13 @@ export function warnAboutRiskyConfig(env: Env, warn: (message: string) => void):
     warn(
       `HTTP transport is bound to ${env.HOST} with AUTH_MODE=none: this server is reachable ` +
         `without authentication. Set AUTH_MODE=api-key or AUTH_MODE=oauth.`,
+    );
+  }
+
+  if (env.AUTH_MODE === "oauth" && env.OAUTH_ALLOW_MISSING_AUDIENCE) {
+    warn(
+      "OAUTH_ALLOW_MISSING_AUDIENCE=true: tokens without an audience are accepted, so a token " +
+        "issued for another resource may be replayed here. Configure the IdP to emit `aud`.",
     );
   }
 }
