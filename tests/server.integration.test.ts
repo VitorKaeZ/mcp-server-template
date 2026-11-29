@@ -5,7 +5,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { createServer } from "../src/server.js";
 import { WEATHER_PANEL_URI } from "../src/apps/register.js";
 import { UI_RESOURCE_MIME_TYPE } from "../src/apps/ui-meta.js";
-import { fakeContext, silentLogger } from "./helpers.js";
+import { fakeContext, modernRequest, silentLogger } from "./helpers.js";
 
 /**
  * End-to-end coverage of the 2026-07-28 wire.
@@ -34,29 +34,11 @@ async function connect(mode: "auto" | "legacy") {
 
 /** A raw 2026-era `tools/call` for the MRTR tool, with the given client capabilities. */
 function callPlanOutfit(capabilities: Record<string, unknown>): Request {
-  return new Request("http://test.local/mcp", {
-    method: "POST",
-    headers: {
-      "content-type": "application/json",
-      accept: "application/json, text/event-stream",
-      "mcp-method": "tools/call",
-      "mcp-name": "plan_outfit",
-    },
-    body: JSON.stringify({
-      jsonrpc: "2.0",
-      id: 1,
-      method: "tools/call",
-      params: {
-        name: "plan_outfit",
-        arguments: { city: "Lisbon" },
-        _meta: {
-          "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-          "io.modelcontextprotocol/clientCapabilities": capabilities,
-          "io.modelcontextprotocol/clientInfo": { name: "raw", version: "0" },
-        },
-      },
-    }),
-  });
+  return modernRequest(
+    "tools/call",
+    { name: "plan_outfit", arguments: { city: "Lisbon" } },
+    { name: "plan_outfit", capabilities },
+  );
 }
 
 describe("2026-07-28 server", () => {
@@ -156,27 +138,7 @@ describe("2026-07-28 server", () => {
   it("is stateless: no session id is ever issued", async () => {
     const handler = createMcpHandler(() => createServer(fakeContext(), silentLogger));
 
-    const response = await handler.fetch(
-      new Request("http://test.local/mcp", {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          accept: "application/json, text/event-stream",
-          "mcp-method": "server/discover",
-        },
-        body: JSON.stringify({
-          jsonrpc: "2.0",
-          id: 1,
-          method: "server/discover",
-          params: {
-            _meta: {
-              "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-              "io.modelcontextprotocol/clientCapabilities": {},
-            },
-          },
-        }),
-      }),
-    );
+    const response = await handler.fetch(modernRequest("server/discover"));
 
     const payload = (await response.json()) as {
       result?: { supportedVersions?: string[]; resultType?: string };

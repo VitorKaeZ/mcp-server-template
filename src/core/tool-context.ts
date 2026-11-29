@@ -1,6 +1,8 @@
 import type { Env } from "../config/env.js";
 import type { Logger } from "./logger.js";
 import { HttpClient } from "../clients/http-client.js";
+import { InMemoryTaskStore } from "../tasks/task-store.js";
+import { TaskRunner } from "../tasks/task-runner.js";
 
 /**
  * Dependencies handed to every tool handler.
@@ -14,6 +16,11 @@ export interface ToolContext {
   readonly config: Env;
   readonly logger: Logger;
   readonly httpClient: HttpClient;
+  /**
+   * Shared by every per-request server instance: tasks must outlive the request
+   * that created them. Unused unless TASKS_ENABLED.
+   */
+  readonly taskRunner: TaskRunner;
 }
 
 /** Build the production context from validated config + logger. */
@@ -24,6 +31,12 @@ export function createToolContext(config: Env, logger: Logger): ToolContext {
     httpClient: new HttpClient({
       baseUrl: config.EXTERNAL_API_BASE_URL,
       apiKey: config.EXTERNAL_API_KEY,
+      logger,
+    }),
+    taskRunner: new TaskRunner(new InMemoryTaskStore(), {
+      ttlMs: config.TASK_TTL_MS,
+      pollIntervalMs: config.TASK_POLL_INTERVAL_MS,
+      maxActive: config.TASK_MAX_ACTIVE,
       logger,
     }),
   };
